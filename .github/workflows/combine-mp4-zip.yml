@@ -1,0 +1,76 @@
+name: Combine m3u8 video+audio to mp4.zip (quality-preserving)
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'm3u8 / HLS / tweet URL (master playlist with audio)'
+        required: true
+        default: 'https://video.twimg.com/amplify_video/2109508195903262720/pl/9YdWcnNCBN170WkD.m3u8?tag=29'
+      audio_url:
+        description: 'Audio m3u8 URL (optional - video-only source ke liye)'
+        required: false
+        default: ''
+      output_name:
+        description: 'Custom output filename (without extension)'
+        required: false
+        default: 'output'
+
+jobs:
+  combine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Install ffmpeg + yt-dlp
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          sudo curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
+          sudo chmod +x /usr/local/bin/yt-dlp
+
+      - name: Download source (video+audio merged)
+        run: |
+          yt-dlp \
+            --no-warnings \
+            -f "bestvideo+bestaudio/best" \
+            --merge-output-format mp4 \
+            -o "src.mp4" \
+            "${{ inputs.url }}"
+          echo "Source downloaded: $(ls -lh src.mp4)"
+          ffprobe -v error -show_entries stream=codec_type,codec_name -of csv=p=0 src.mp4
+
+      - name: Download audio (if audio_url provided)
+        run: |
+          if [ -n "${{ inputs.audio_url }}" ]; then
+            yt-dlp --no-warnings --retries 10 -f "bestaudio/best" -o "raw_audio.%(ext)s" "${{ inputs.audio_url }}"
+            asrc=$(find . -maxdepth 1 -name 'raw_audio.*' -type f | head -1)
+            echo "Audio downloaded: $(ls -lh "$asrc")"
+            # Merge video + audio without re-encoding (just container muxing)
+            ffmpeg -y -loglevel warning -i src.mp4 -i "$asrc" \
+              -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 128k -shortest \
+              "${{ inputs.output_name }}.mp4"
+            echo "Merged file: $(ls -lh "${{ inputs.output_name }}.mp4")"
+          else
+            # If no separate audio, just copy the source as-is
+            cp src.mp4 "${{ inputs.output_name }}.mp4"
+            echo "Source copied (no separate audio): $(ls -lh "${{ inputs.output_name }}.mp4")"
+          fi
+
+      - name: Create mp4.zip
+        run: |
+          if [ -f "${{ inputs.output_name }}.mp4" ]; then
+            python3 -m zipfile -c "${{ inputs.output_name }}.mp4.zip" "${{ inputs.output_name }}.mp4"
+            echo "Zip created: $(ls -lh "${{ inputs.output_name }}.mp4.zip")"
+            ls -lh "${{ inputs.output_name }}.mp4.zip"
+          else
+            echo "::error::Output file not found"
+            exit 1
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp4-zip
+          path: |
+            "${{ inputs.output_name }}.mp4.zip"
+          if-no-files-found: error
